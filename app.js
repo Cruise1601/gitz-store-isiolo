@@ -19,6 +19,8 @@ localStorage.setItem("gitz-currency", "kes");
 let cart = JSON.parse(localStorage.getItem("gitz-cart") || "[]");
 let orders = JSON.parse(localStorage.getItem("gitz-orders") || "[]");
 let notifications = JSON.parse(localStorage.getItem("gitz-notifications") || "[]");
+let availabilityChecked = false;
+let checkingAvailability = false;
 const $ = (selector) => document.querySelector(selector);
 const money = (value) => `KSh ${Number(value).toLocaleString("en-KE", { maximumFractionDigits: 0 })}`;
 const htmlEscape = (value) => String(value ?? "").replace(/[&<>"']/g, (character) => ({
@@ -38,14 +40,32 @@ function renderProducts() {
   const search = $("#searchInput").value.toLowerCase().trim();
   const category = $("#categoryFilter").value;
   const visible = products.filter((p) => p.name.toLowerCase().includes(search) && (category === "all" || p.category === category));
-  $("#productGrid").innerHTML = visible.map((p) => `<article class="product-card"><div class="product-image">${productVisual(p, "product-photo")}</div><span class="stock-label ${p.stock < 10 ? "low" : ""}">${p.stock === 0 ? "Sold out" : p.stock < 10 ? `${p.stock} left` : "In stock"}</span><div class="product-info"><span class="product-category">${p.category}</span><h3 title="${p.name}">${p.name}</h3><p>${p.description || "A thoughtful everyday essential."}</p><div class="product-bottom"><strong class="price">${money(p.price)}</strong><button class="add-button" data-add="${p.id}" ${p.stock === 0 ? "disabled" : ""} aria-label="Add ${p.name} to cart">+</button></div></div></article>`).join("");
+  $("#productGrid").innerHTML = visible.map((p) => `<article class="product-card"><div class="product-image">${productVisual(p, "product-photo")}</div><span class="stock-label ${p.stock < 10 ? "low" : ""}">${p.stock === 0 ? "Sold out" : `${p.stock} in stock`}</span><div class="product-info"><span class="product-category">${p.category}</span><h3 title="${p.name}">${p.name}</h3><p>${p.description || "A thoughtful everyday essential."}</p><div class="product-bottom"><strong class="price">${money(p.price)}</strong><button class="add-button" data-add="${p.id}" ${p.stock === 0 ? "disabled" : ""} aria-label="Add ${p.name} to cart">+</button></div></div></article>`).join("");
   $("#emptyProducts").classList.toggle("hidden", visible.length > 0);
 }
 const productById = (id) => products.find((product) => String(product.id) === String(id));
+function availableStock(item) {
+  const product = productById(item.id);
+  return Number(product?.stock ?? (availabilityChecked ? 0 : item.stock ?? 0));
+}
+function updateCartStock() {
+  cart = cart.map((item) => ({ ...item, stock: productById(item.id)?.stock ?? 0 }));
+}
+async function refreshProductAvailability() {
+  products = await loadRemoteProducts();
+  availabilityChecked = true;
+  updateCartStock();
+  save();
+  renderProducts();
+  renderCart();
+  if (adminAuthenticated) renderAdmin();
+}
 async function refreshFromBackend() {
   try {
     const remoteProducts = await loadRemoteProducts();
     if (remoteProducts.length) products = remoteProducts;
+    availabilityChecked = remoteProducts.length > 0;
+    if (availabilityChecked) updateCartStock();
     if (adminAuthenticated) {
       orders = await loadRemoteOrders();
       notifications = orders.map((order) => ({ ...order }));
@@ -100,10 +120,19 @@ function cartCount() { return cart.reduce((sum, item) => sum + item.quantity, 0)
 function cartTotal() { return cart.reduce((sum, item) => sum + item.price * item.quantity, 0); }
 function renderCart() {
   const count = cartCount();
+  const unavailableItems = cart.filter((item) => item.quantity > availableStock(item));
   $("#cartCount").textContent = count; $("#drawerCount").textContent = count;
   $("#cartTotal").textContent = money(cartTotal()); $("#checkoutTotal").textContent = money(cartTotal());
-  $("#cartItems").innerHTML = cart.map((item) => `<div class="cart-row"><span class="cart-row-icon">${item.icon || "✦"}</span><div class="cart-row-info"><strong>${item.name}</strong><small>${money(item.price)} each</small><div class="qty-controls"><button data-qty="${item.id}" data-change="-1">−</button><span>${item.quantity}</span><button data-qty="${item.id}" data-change="1">+</button><button class="remove-link" data-remove-cart="${item.id}">Remove</button></div></div><strong>${money(item.price * item.quantity)}</strong></div>`).join("");
+  $("#cartItems").innerHTML = cart.map((item) => {
+    const stock = availableStock(item);
+    const unavailable = item.quantity > stock;
+    const status = stock === 0
+      ? "Sold out — remove this item to continue."
+      : unavailable ? `Only ${stock} left — reduce the quantity to continue.` : `${stock} available`;
+    return `<div class="cart-row"><span class="cart-row-icon">${item.icon || "✦"}</span><div class="cart-row-info"><strong>${htmlEscape(item.name)}</strong><small>${money(item.price)} each</small><small class="cart-stock-status ${unavailable ? "unavailable" : ""}">${status}</small><div class="qty-controls"><button data-qty="${item.id}" data-change="-1" aria-label="Remove one ${htmlEscape(item.name)}">−</button><span>${item.quantity}</span><button data-qty="${item.id}" data-change="1" ${item.quantity >= stock ? "disabled" : ""} aria-label="Add one ${htmlEscape(item.name)}">+</button><button class="remove-link" data-remove-cart="${item.id}">Remove</button></div></div><strong>${money(item.price * item.quantity)}</strong></div>`;
+  }).join("");
   $("#cartEmpty").classList.toggle("hidden", count > 0); $(".cart-summary").classList.toggle("hidden", count === 0);
+  $("#checkoutButton").disabled = checkingAvailability || (availabilityChecked && unavailableItems.length > 0);
 }
 function showToast(message) { const toast = $("#toast"); toast.textContent = message; toast.classList.add("show"); setTimeout(() => toast.classList.remove("show"), 2600); }
 function openDrawer() { $("#cartDrawer").classList.add("open"); $("#cartDrawer").setAttribute("aria-hidden", "false"); }
@@ -245,8 +274,18 @@ document.addEventListener("click", async (event) => {
   }
   const qty = event.target.closest("[data-qty]");
   if (qty) {
-    const item = cart.find((i) => String(i.id) === String(qty.dataset.qty)); const product = productById(qty.dataset.qty);
-    item.quantity = Math.max(0, Math.min(product.stock, item.quantity + Number(qty.dataset.change))); cart = cart.filter((i) => i.quantity > 0); save(); renderCart();
+    const item = cart.find((i) => String(i.id) === String(qty.dataset.qty));
+    if (!item) return;
+    const change = Number(qty.dataset.change);
+    if (change < 0) {
+      item.quantity -= 1;
+      cart = cart.filter((cartItem) => cartItem !== item || item.quantity > 0);
+    } else if (item.quantity < availableStock(item)) {
+      item.quantity += 1;
+    } else {
+      return;
+    }
+    save(); renderCart();
   }
   const removeCart = event.target.closest("[data-remove-cart]");
   if (removeCart) { cart = cart.filter((item) => String(item.id) !== String(removeCart.dataset.removeCart)); save(); renderCart(); }
@@ -263,7 +302,21 @@ document.addEventListener("click", async (event) => {
   if (reviewOrder) openOrderReview(reviewOrder.dataset.reviewOrder);
   if (event.target.closest("[data-scroll-products]")) $("#productsSection").scrollIntoView({ behavior: "smooth" });
 });
-$("#cartButton").addEventListener("click", openDrawer);
+$("#cartButton").addEventListener("click", async () => {
+  openDrawer();
+  if (!cart.length) return;
+  checkingAvailability = true;
+  renderCart();
+  try {
+    await refreshProductAvailability();
+  } catch (error) {
+    console.error("Could not refresh product availability.", error);
+    showToast("Could not check current stock. We’ll retry before checkout.");
+  } finally {
+    checkingAvailability = false;
+    renderCart();
+  }
+});
 $("#addProductButton").addEventListener("click", () => openProductEditor());
 $("#logoutButton").addEventListener("click", async () => {
   await supabaseClient.auth.signOut();
@@ -433,7 +486,26 @@ $("#productForm").addEventListener("submit", async (event) => {
     showToast("Could not save product changes.");
   }
 });
-$("#checkoutButton").addEventListener("click", () => { if (cart.length) { closeDrawer(); openModal("#checkoutModal"); } });
+$("#checkoutButton").addEventListener("click", async () => {
+  if (!cart.length) return;
+  checkingAvailability = true;
+  renderCart();
+  try {
+    await refreshProductAvailability();
+    if (cart.some((item) => item.quantity > availableStock(item))) {
+      showToast("Stock changed. Adjust or remove unavailable items in your cart.");
+      return;
+    }
+    closeDrawer();
+    openModal("#checkoutModal");
+  } catch (error) {
+    console.error("Could not check stock before checkout.", error);
+    showToast("Could not check current stock. Please try checkout again.");
+  } finally {
+    checkingAvailability = false;
+    renderCart();
+  }
+});
 $("#checkoutForm").addEventListener("submit", async (event) => {
   event.preventDefault();
   const data = new FormData(event.target);
@@ -461,7 +533,19 @@ $("#checkoutForm").addEventListener("submit", async (event) => {
     notifications = orders.map((item) => ({ ...item }));
   } catch (error) {
     console.error("Order submission failed.", error);
-    showToast(`Could not place the order: ${error.message || "Please try again."}`);
+    if (/out of stock/i.test(error.message || "")) {
+      closeModal("#checkoutModal");
+      try {
+        await refreshProductAvailability();
+        openDrawer();
+        showToast("Stock changed while you were checking out. Review your cart and try again.");
+      } catch (refreshError) {
+        console.error("Could not refresh stock after checkout failed.", refreshError);
+        showToast(error.message);
+      }
+    } else {
+      showToast(`Could not place the order: ${error.message || "Please try again."}`);
+    }
     return;
   }
   saveNotifications();
