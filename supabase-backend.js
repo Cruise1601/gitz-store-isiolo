@@ -115,6 +115,8 @@ async function loadRemoteOrders() {
   if (itemError) throw itemError;
   return data.map((order) => ({
     id: order.id,
+    orderReference: order.order_reference,
+    receiptNumber: order.receipt_number,
     total: Number(order.total),
     customer: order.customer_name,
     phone: order.phone,

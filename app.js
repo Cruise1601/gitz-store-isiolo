@@ -67,11 +67,16 @@ function renderAdmin() {
   $("#adminProductRows").innerHTML = products.map((p) => `<tr><td><div class="table-product"><span class="table-product-icon">${productVisual(p, "table-product-photo")}</span>${p.name}</div></td><td>${p.category}</td><td>${money(p.price)}</td><td><div class="stock-editor"><input type="number" min="0" step="1" value="${p.stock}" data-stock="${p.id}" aria-label="Stock for ${p.name}" /><button class="save-stock-button" data-save-stock="${p.id}">Save</button></div></td><td><div class="product-actions"><button class="edit-button" data-edit-product="${p.id}">Edit details</button><button class="delete-button" data-delete="${p.id}">Remove</button></div></td></tr>`).join("");
   const pendingCount = notifications.filter((notification) => notification.status !== "confirmed").length;
   $("#notificationCount").textContent = pendingCount;
-  $("#orderNotifications").innerHTML = notifications.length ? notifications.map((notification) => {
+  const orderSearch = $("#orderSearchInput").value.toLowerCase().trim();
+  const visibleNotifications = notifications.filter((notification) =>
+    [notification.orderReference, notification.receiptNumber, notification.id]
+      .some((value) => String(value || "").toLowerCase().includes(orderSearch))
+  );
+  $("#orderNotifications").innerHTML = visibleNotifications.length ? visibleNotifications.map((notification) => {
     const confirmed = notification.status === "confirmed";
     const itemSummary = (notification.items || []).map((item) => `${item.name} × ${item.quantity}`).join(", ");
-    return `<article class="order-notification"><span class="notification-icon">${confirmed ? "✓" : "🛍"}</span><div class="order-notification-copy"><strong>${confirmed ? "Payment confirmed" : "Pending order"}</strong><p>${htmlEscape(notification.customer)} • ${money(notification.total)}</p><p>${htmlEscape(itemSummary || "Order items unavailable")}</p><small>${new Date(notification.date).toLocaleString("en-KE")}</small><button class="edit-button review-order-button" data-review-order="${htmlEscape(notification.id)}">Review order</button></div></article>`;
-  }).join("") : '<p class="muted-copy">New orders will appear here.</p>';
+    return `<article class="order-notification"><span class="notification-icon">${confirmed ? "✓" : "🛍"}</span><div class="order-notification-copy"><strong>${confirmed ? "Payment confirmed" : "Pending order"}</strong><p>${htmlEscape(notification.customer)} • ${money(notification.total)}</p><p>Order: ${htmlEscape(notification.orderReference || notification.id)} • Receipt: ${htmlEscape(notification.receiptNumber || "Not assigned")}</p><p>${htmlEscape(itemSummary || "Order items unavailable")}</p><small>${new Date(notification.date).toLocaleString("en-KE")}</small><button class="edit-button review-order-button" data-review-order="${htmlEscape(notification.id)}">Review order</button></div></article>`;
+  }).join("") : `<p class="muted-copy">${notifications.length ? "No orders match your search." : "New orders will appear here."}</p>`;
   $("#emptyAdmin").classList.toggle("hidden", products.length > 0);
 }
 function renderAdminAccess() {
@@ -105,7 +110,8 @@ function openDrawer() { $("#cartDrawer").classList.add("open"); $("#cartDrawer")
 function closeDrawer() { $("#cartDrawer").classList.remove("open"); $("#cartDrawer").setAttribute("aria-hidden", "true"); }
 function openModal(id) { $(id).classList.remove("hidden"); }
 function closeModal(id) { $(id).classList.add("hidden"); }
-function receiptNumber(order) { return `GZ-${String(order.id).replace(/-/g, "").toUpperCase()}`; }
+function receiptNumber(order) { return order.receiptNumber || "Not assigned"; }
+function orderReference(order) { return order.orderReference || order.id; }
 function receiptWhatsAppUrl(order) {
   const digits = String(order.phone || "").replace(/\D/g, "");
   const phone = digits.startsWith("0") ? `254${digits.slice(1)}` : digits.startsWith("254") ? digits : `254${digits}`;
@@ -113,8 +119,8 @@ function receiptWhatsAppUrl(order) {
   const items = (order.items || []).map((item) => `- ${item.name} x ${item.quantity}: ${money(item.price * item.quantity)}`);
   const message = [
     "GITZ STORE — PAYMENT RECEIPT",
-    `Receipt: ${receiptNumber(order)}`,
-    `Order: ${order.id}`,
+    `Receipt number: ${receiptNumber(order)}`,
+    `Order reference: ${orderReference(order)}`,
     `Date: ${new Date(order.confirmedAt || order.date).toLocaleString("en-KE")}`,
     `Customer: ${order.customer}`,
     `Delivery: ${[order.address, order.city, order.postal].filter(Boolean).join(", ")}`,
@@ -136,7 +142,8 @@ function openOrderReview(orderId) {
   $("#orderReviewTitle").textContent = confirmed ? "Confirmed order receipt" : "Review pending order";
   $("#orderReviewDetails").innerHTML = `
     <div class="review-order-meta">
-      <p><span>Order reference</span><strong>${htmlEscape(order.id)}</strong></p>
+      <p><span>Order reference</span><strong>${htmlEscape(orderReference(order))}</strong></p>
+      <p><span>Receipt number</span><strong>${htmlEscape(receiptNumber(order))}</strong></p>
       <p><span>Customer</span><strong>${htmlEscape(order.customer)}</strong></p>
       <p><span>Phone</span><strong>${htmlEscape(order.phone)}</strong></p>
       <p><span>Email</span><strong>${htmlEscape(order.email)}</strong></p>
@@ -147,7 +154,7 @@ function openOrderReview(orderId) {
       ${items.length ? items.map((item) => `<p><span>${htmlEscape(item.name)} × ${htmlEscape(item.quantity)}</span><strong>${money(item.price * item.quantity)}</strong></p>`).join("") : '<p class="muted-copy">Order item details are unavailable.</p>'}
       <p class="review-order-total"><span>Total</span><strong>${money(order.total)}</strong></p>
     </div>
-    ${confirmed ? `<div class="receipt-preview"><strong>Receipt ${receiptNumber(order)}</strong><p>Payment confirmed on ${htmlEscape(new Date(order.confirmedAt || order.date).toLocaleString("en-KE"))}.</p></div>` : ""}
+    ${confirmed ? `<div class="receipt-preview"><strong>Receipt ${htmlEscape(receiptNumber(order))}</strong><p>Order reference: ${htmlEscape(orderReference(order))}</p><p>Payment confirmed on ${htmlEscape(new Date(order.confirmedAt || order.date).toLocaleString("en-KE"))}.</p></div>` : ""}
   `;
   $("#orderReviewHint").textContent = confirmed
     ? "The receipt is ready. WhatsApp opens with the receipt message; review it and press Send to deliver it."
@@ -335,6 +342,7 @@ supabaseClient.auth.getSession().then(({ data, error }) => {
   if (adminAuthenticated) refreshFromBackend();
 });
 $("#searchInput").addEventListener("input", renderProducts);
+$("#orderSearchInput").addEventListener("input", renderAdmin);
 $("#categoryFilter").addEventListener("change", renderProducts);
 function previewProductImage(event) {
   const file = event.target.files[0];
@@ -437,6 +445,8 @@ $("#checkoutForm").addEventListener("submit", async (event) => {
     const localOrder = {
       ...order,
       id: savedOrder.id,
+      orderReference: savedOrder.order_reference,
+      receiptNumber: savedOrder.receipt_number,
       date: savedOrder.created_at,
       status: savedOrder.payment_status || "pending",
       items: cart.map((item) => ({ name: item.name, price: item.price, quantity: item.quantity }))
@@ -452,7 +462,8 @@ $("#checkoutForm").addEventListener("submit", async (event) => {
     ...orderItems,
     "",
     `Total: ${money(orderTotal)}`,
-    `Order reference: ${savedOrder.id}`,
+    `Order reference: ${localOrder.orderReference}`,
+    `Receipt number: ${localOrder.receiptNumber}`,
     `Name: ${order.customer}`,
     `Phone: ${order.phone}`,
     `Email: ${order.email}`,
@@ -462,7 +473,13 @@ $("#checkoutForm").addEventListener("submit", async (event) => {
   ].join("\n");
   cart = []; save(); renderProducts(); renderAdmin(); renderCart(); closeModal("#checkoutModal"); event.target.reset();
   if ("Notification" in window && Notification.permission === "granted") new Notification("New Gitz Store order", { body: `${customer} placed an order for ${money(orderTotal)}.` });
-  window.location.assign(`https://wa.me/254799934199?text=${encodeURIComponent(whatsappMessage)}`);
+  $("#continueOrderWhatsApp").href = `https://wa.me/254799934199?text=${encodeURIComponent(whatsappMessage)}`;
+  $("#orderConfirmationDetails").innerHTML = `
+    <p><span>Order reference</span><strong>${htmlEscape(localOrder.orderReference)}</strong></p>
+    <p><span>Receipt number</span><strong>${htmlEscape(localOrder.receiptNumber)}</strong></p>
+    <p><span>Order total</span><strong>${money(orderTotal)}</strong></p>
+  `;
+  openModal("#orderConfirmationModal");
 });
 renderProducts(); renderAdminAccess(); renderCart();
 refreshFromBackend();
