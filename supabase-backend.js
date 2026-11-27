@@ -97,8 +97,8 @@ async function createRemoteOrder(order, items) {
     p_email: order.email,
     p_phone: order.phone,
     p_address: order.address,
-    p_city: order.city,
-    p_postal: order.postal,
+    p_city: order.city || "",
+    p_postal: order.postal || "",
     p_total: order.total,
     p_items: items.map((item) => ({
       product_id: item.id,

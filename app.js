@@ -19,6 +19,8 @@ localStorage.setItem("gitz-currency", "kes");
 let cart = JSON.parse(localStorage.getItem("gitz-cart") || "[]");
 let orders = JSON.parse(localStorage.getItem("gitz-orders") || "[]");
 let notifications = JSON.parse(localStorage.getItem("gitz-notifications") || "[]");
+const dismissedNotificationIds = new Set(JSON.parse(localStorage.getItem("gitz-dismissed-notifications") || "[]").map(String));
+let showAllOrders = false;
 let availabilityChecked = false;
 let checkingAvailability = false;
 const $ = (selector) => document.querySelector(selector);
@@ -34,6 +36,7 @@ let selectedProductImage = null;
 let imagePreviewUrl = null;
 const save = () => { localStorage.setItem("gitz-products", JSON.stringify(products)); localStorage.setItem("gitz-cart", JSON.stringify(cart)); };
 const saveNotifications = () => localStorage.setItem("gitz-notifications", JSON.stringify(notifications));
+const saveDismissedNotifications = () => localStorage.setItem("gitz-dismissed-notifications", JSON.stringify([...dismissedNotificationIds]));
 const productVisual = (product, className = "") => product.image ? `<img class="${className}" src="${product.image}" alt="${product.name}" />` : (product.icon || "✦");
 
 function renderProducts() {
@@ -86,17 +89,24 @@ function renderAdmin() {
   $("#totalOrders").textContent = pendingCount;
   $("#catalogValue").textContent = money(products.reduce((sum, p) => sum + p.price * p.stock, 0));
   $("#adminProductRows").innerHTML = products.map((p) => `<tr><td><div class="table-product"><span class="table-product-icon">${productVisual(p, "table-product-photo")}</span>${p.name}</div></td><td>${p.category}</td><td>${money(p.price)}</td><td><div class="stock-editor"><input type="number" min="0" step="1" value="${p.stock}" data-stock="${p.id}" aria-label="Stock for ${p.name}" /><button class="save-stock-button" data-save-stock="${p.id}">Save</button></div></td><td><div class="product-actions"><button class="edit-button" data-edit-product="${p.id}">Edit details</button><button class="delete-button" data-delete="${p.id}">Remove</button></div></td></tr>`).join("");
-  $("#notificationCount").textContent = pendingCount;
+  const activeNotifications = notifications.filter((notification) => !dismissedNotificationIds.has(String(notification.id)));
+  $("#notificationCount").textContent = activeNotifications.filter((notification) => notification.status !== "confirmed").length;
   const orderSearch = $("#orderSearchInput").value.toLowerCase().trim();
-  const visibleNotifications = notifications.filter((notification) =>
-    [notification.orderReference, notification.receiptNumber, notification.id]
+  const matchingOrders = orders.filter((order) =>
+    [order.orderReference, order.receiptNumber, order.id, order.customer, order.phone, order.email, order.address,
+      ...(order.items || []).map((item) => item.name)]
       .some((value) => String(value || "").toLowerCase().includes(orderSearch))
   );
-  $("#orderNotifications").innerHTML = visibleNotifications.length ? visibleNotifications.map((notification) => {
-    const confirmed = notification.status === "confirmed";
-    const itemSummary = (notification.items || []).map((item) => `${item.name} × ${item.quantity}`).join(", ");
-    return `<article class="order-notification"><span class="notification-icon">${confirmed ? "✓" : "🛍"}</span><div class="order-notification-copy"><strong>${confirmed ? "Payment confirmed" : "Pending order"}</strong><p>${htmlEscape(notification.customer)} • ${money(notification.total)}</p><p>Order: ${htmlEscape(notification.orderReference || notification.id)} • Receipt: ${htmlEscape(notification.receiptNumber || "Not assigned")}</p><p>${htmlEscape(itemSummary || "Order items unavailable")}</p><small>${new Date(notification.date).toLocaleString("en-KE")}</small><button class="edit-button review-order-button" data-review-order="${htmlEscape(notification.id)}">Review order</button></div></article>`;
-  }).join("") : `<p class="muted-copy">${notifications.length ? "No orders match your search." : "New orders will appear here."}</p>`;
+  const visibleOrders = orderSearch || showAllOrders ? matchingOrders : activeNotifications;
+  $("#orderNotifications").innerHTML = visibleOrders.length ? visibleOrders.map((order) => {
+    const confirmed = order.status === "confirmed";
+    const itemSummary = (order.items || []).map((item) => `${item.name} × ${item.quantity}`).join(", ");
+    const dismissed = dismissedNotificationIds.has(String(order.id));
+    const notificationAction = dismissed
+      ? `<button class="edit-button review-order-button" data-restore-notification="${htmlEscape(order.id)}">Restore notification</button>`
+      : `<button class="edit-button review-order-button" data-dismiss-notification="${htmlEscape(order.id)}">Dismiss notification</button>`;
+    return `<article class="order-notification"><span class="notification-icon">${confirmed ? "✓" : "🛍"}</span><div class="order-notification-copy"><strong>${confirmed ? "Payment confirmed" : "Pending order"}</strong><p>${htmlEscape(order.customer)} • ${money(order.total)}</p><p>Order: ${htmlEscape(order.orderReference || order.id)} • Receipt: ${htmlEscape(order.receiptNumber || "Not assigned")}</p><p>${htmlEscape(itemSummary || "Order items unavailable")}</p><small>${new Date(order.date).toLocaleString("en-KE")}</small><button class="edit-button review-order-button" data-review-order="${htmlEscape(order.id)}">Review order</button>${notificationAction}</div></article>`;
+  }).join("") : `<p class="muted-copy">${orderSearch ? "No orders or receipts match your search." : "No active notifications. Search to find saved orders and receipts."}</p>`;
   $("#emptyAdmin").classList.toggle("hidden", products.length > 0);
 }
 function renderAdminAccess() {
@@ -234,8 +244,23 @@ document.addEventListener("click", async (event) => {
   }
   if (event.target.closest("[data-orders-received]")) {
     $("#orderSearchInput").value = "";
+    showAllOrders = true;
     renderAdmin();
     $("#orderNotifications").closest(".notifications-card").scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+  const dismissNotification = event.target.closest("[data-dismiss-notification]");
+  if (dismissNotification) {
+    dismissedNotificationIds.add(String(dismissNotification.dataset.dismissNotification));
+    saveDismissedNotifications();
+    renderAdmin();
+    showToast("Notification dismissed. The order and receipt are still saved.");
+  }
+  const restoreNotification = event.target.closest("[data-restore-notification]");
+  if (restoreNotification) {
+    dismissedNotificationIds.delete(String(restoreNotification.dataset.restoreNotification));
+    saveDismissedNotifications();
+    renderAdmin();
+    showToast("Notification restored.");
   }
   const add = event.target.closest("[data-add]");
   if (add) {
@@ -400,7 +425,7 @@ supabaseClient.auth.getSession().then(({ data, error }) => {
   if (adminAuthenticated) refreshFromBackend();
 });
 $("#searchInput").addEventListener("input", renderProducts);
-$("#orderSearchInput").addEventListener("input", renderAdmin);
+$("#orderSearchInput").addEventListener("input", () => { showAllOrders = false; renderAdmin(); });
 $("#categoryFilter").addEventListener("change", renderProducts);
 function previewProductImage(event) {
   const file = event.target.files[0];
@@ -414,8 +439,18 @@ function previewProductImage(event) {
 }
 $("#productImage").addEventListener("change", previewProductImage);
 $("#productCamera").addEventListener("change", previewProductImage);
-$("#clearNotifications").addEventListener("click", async () => {
+$("#refreshOrders").addEventListener("click", async () => {
   if (await refreshFromBackend()) showToast("Orders refreshed");
+});
+$("#clearNotifications").addEventListener("click", () => {
+  if (!notifications.length) return showToast("There are no notifications to clear.");
+  if (!confirm("Clear all notifications from this dashboard? Orders and receipts will remain saved and searchable.")) return;
+  notifications.forEach((notification) => dismissedNotificationIds.add(String(notification.id)));
+  saveDismissedNotifications();
+  $("#orderSearchInput").value = "";
+  showAllOrders = false;
+  renderAdmin();
+  showToast("Notifications cleared. Orders and receipts are still saved.");
 });
 $("#confirmOrderButton").addEventListener("click", async (event) => {
   const orderId = $("#orderReviewModal").dataset.orderId;
@@ -511,7 +546,7 @@ $("#checkoutForm").addEventListener("submit", async (event) => {
   const data = new FormData(event.target);
   const customer = data.get("name");
   const orderTotal = cartTotal();
-  const order = { total: orderTotal, customer, phone: data.get("phone"), email: data.get("email"), address: data.get("address"), city: data.get("city"), postal: data.get("postal") };
+  const order = { total: orderTotal, customer, phone: data.get("phone"), email: data.get("email"), address: data.get("address") };
   let savedOrder;
   let localOrder;
   try {
@@ -561,7 +596,7 @@ $("#checkoutForm").addEventListener("submit", async (event) => {
     `Name: ${order.customer}`,
     `Phone: ${order.phone}`,
     `Email: ${order.email}`,
-    `Delivery address: ${order.address}, ${order.city}, ${order.postal}`,
+    `Delivery address: ${order.address}`,
     "",
     "Please guide me on how to pay via M-Pesa."
   ].join("\n");
