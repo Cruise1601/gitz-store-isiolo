@@ -62,10 +62,10 @@ async function refreshFromBackend() {
 }
 function renderAdmin() {
   $("#totalProducts").textContent = products.length;
-  $("#totalOrders").textContent = orders.length;
+  const pendingCount = notifications.filter((notification) => notification.status !== "confirmed").length;
+  $("#totalOrders").textContent = pendingCount;
   $("#catalogValue").textContent = money(products.reduce((sum, p) => sum + p.price * p.stock, 0));
   $("#adminProductRows").innerHTML = products.map((p) => `<tr><td><div class="table-product"><span class="table-product-icon">${productVisual(p, "table-product-photo")}</span>${p.name}</div></td><td>${p.category}</td><td>${money(p.price)}</td><td><div class="stock-editor"><input type="number" min="0" step="1" value="${p.stock}" data-stock="${p.id}" aria-label="Stock for ${p.name}" /><button class="save-stock-button" data-save-stock="${p.id}">Save</button></div></td><td><div class="product-actions"><button class="edit-button" data-edit-product="${p.id}">Edit details</button><button class="delete-button" data-delete="${p.id}">Remove</button></div></td></tr>`).join("");
-  const pendingCount = notifications.filter((notification) => notification.status !== "confirmed").length;
   $("#notificationCount").textContent = pendingCount;
   const orderSearch = $("#orderSearchInput").value.toLowerCase().trim();
   const visibleNotifications = notifications.filter((notification) =>
@@ -202,6 +202,11 @@ document.addEventListener("click", async (event) => {
     $("#storeView").classList.toggle("hidden", view !== "store"); $("#adminView").classList.toggle("hidden", view !== "admin");
     document.querySelectorAll(".nav-link").forEach((button) => button.classList.toggle("active", button.dataset.view === view));
     window.scrollTo({ top: 0, behavior: "smooth" }); if (view === "admin") renderAdminAccess();
+  }
+  if (event.target.closest("[data-orders-received]")) {
+    $("#orderSearchInput").value = "";
+    renderAdmin();
+    $("#orderNotifications").closest(".notifications-card").scrollIntoView({ behavior: "smooth", block: "start" });
   }
   const add = event.target.closest("[data-add]");
   if (add) {
@@ -441,7 +446,7 @@ $("#checkoutForm").addEventListener("submit", async (event) => {
     savedOrder = await createRemoteOrder(order, cart);
     for (const item of cart) {
       const product = productById(item.id);
-      if (product) { product.stock -= item.quantity; await updateRemoteProduct(product.id, { stock: product.stock }); }
+      if (product) product.stock -= item.quantity;
     }
     localOrder = {
       ...order,
@@ -454,7 +459,11 @@ $("#checkoutForm").addEventListener("submit", async (event) => {
     };
     orders.unshift(localOrder);
     notifications = orders.map((item) => ({ ...item }));
-  } catch (error) { console.error("Order submission failed.", error); showToast("Could not place the order. Please try again."); return; }
+  } catch (error) {
+    console.error("Order submission failed.", error);
+    showToast(`Could not place the order: ${error.message || "Please try again."}`);
+    return;
+  }
   saveNotifications();
   const orderItems = cart.map((item) => `• ${item.name} × ${item.quantity} — ${money(item.price * item.quantity)}`);
   const whatsappMessage = [
