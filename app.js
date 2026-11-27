@@ -436,13 +436,14 @@ $("#checkoutForm").addEventListener("submit", async (event) => {
   const orderTotal = cartTotal();
   const order = { total: orderTotal, customer, phone: data.get("phone"), email: data.get("email"), address: data.get("address"), city: data.get("city"), postal: data.get("postal") };
   let savedOrder;
+  let localOrder;
   try {
     savedOrder = await createRemoteOrder(order, cart);
     for (const item of cart) {
       const product = productById(item.id);
       if (product) { product.stock -= item.quantity; await updateRemoteProduct(product.id, { stock: product.stock }); }
     }
-    const localOrder = {
+    localOrder = {
       ...order,
       id: savedOrder.id,
       orderReference: savedOrder.order_reference,
