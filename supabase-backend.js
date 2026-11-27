@@ -92,16 +92,31 @@ async function deleteRemoteProduct(id) {
 }
 
 async function createRemoteOrder(order, items) {
-  const { data, error } = await supabaseClient.from("orders").insert({
-    customer_name: order.customer, email: order.email, phone: order.phone,
-    address: order.address, city: order.city, postal: order.postal, total: order.total
-  }).select().single();
+  const { data, error } = await supabaseClient.rpc("create_order_with_items", {
+    p_customer_name: order.customer,
+    p_email: order.email,
+    p_phone: order.phone,
+    p_address: order.address,
+    p_city: order.city,
+    p_postal: order.postal,
+    p_total: order.total,
+    p_items: items.map((item) => ({
+      product_id: item.id,
+      product_name: item.name,
+      price: item.price,
+      quantity: item.quantity
+    }))
+  });
   if (error) throw error;
-  const { error: itemError } = await supabaseClient.from("order_items").insert(items.map((item) => ({
-    order_id: data.id, product_id: item.id, product_name: item.name, price: item.price, quantity: item.quantity
-  })));
-  if (itemError) throw itemError;
-  return data;
+  const createdOrder = data?.[0];
+  if (!createdOrder) throw new Error("The order could not be created.");
+  return {
+    id: createdOrder.order_id,
+    order_reference: createdOrder.order_reference,
+    receipt_number: createdOrder.receipt_number,
+    created_at: createdOrder.created_at,
+    payment_status: createdOrder.payment_status
+  };
 }
 
 async function loadRemoteOrders() {
